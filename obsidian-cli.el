@@ -74,6 +74,21 @@ The list of included file types is `obsidian-cli-note-extensions'"
     (find-file (expand-file-name pick vault))))
 
 ;;;###autoload
+(defun obsidian-cli-search-vault (query)
+  "Search the Obsidian vault for text matching QUERY and open a result.
+Open the only match directly; pick from several with `completing-read'."
+  (interactive "sSearch vault: ")
+  (when-let* ((vault (obsidian-cli--vault))
+	      (matches
+               (split-string (obsidian-cli--call "search" (format "query=%s" query)) "\n" t)))
+    (unless matches (user-error "No matches for %S" query))
+    (find-file (expand-file-name
+		(pcase matches
+		 (`(,only) only)
+		 (_ (completing-read "Search result: " matches nil t)))
+		vault))))
+
+;;;###autoload
 (defun obsidian-cli-rename-file ()
   "Rename a .md file in the vault, if a level one heading is found.
 Additionally, repair any [[wikilinks]] to the file, and navigate the
@@ -130,6 +145,7 @@ user to the new file"
 (defvar-keymap obsidian-cli-map
   :doc "Prefix keymap for Obsidian CLI commands."
   "s" #'obsidian-cli-search-notes
+  "S" #'obsidian-cli-search-vault
   "d" #'obsidian-cli-open-daily-note
   "z" #'obsidian-cli-zip-vault
   "b" #'obsidian-cli-jump-to-backlink)
