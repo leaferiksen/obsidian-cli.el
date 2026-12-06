@@ -37,13 +37,18 @@
 
 (defun obsidian-cli--call (&rest args)
   "Call obsidian with ARGS and return the output string.
-Signal an error if the command fails or returns a `not running' message."
+Signal an error if the command fails or reports one.  The CLI
+exits with code 0 even on failure, printing `Error: ...' to its
+output instead, so the output must be checked as well."
   (with-temp-buffer
     (let* ((exit-code (apply #'call-process "obsidian" nil t nil args))
            (output (string-trim (buffer-string))))
-      (if (zerop exit-code)
-          output
-        (user-error "Obsidian: %s" (if (string= output "") "Command failed" output))))))
+      (cond
+       ((not (zerop exit-code))
+        (user-error "Obsidian: %s" (if (string= output "") "Command failed" output)))
+       ((string-match "\\`Error:" output)
+        (user-error "Obsidian: %s" (string-trim (substring output (match-end 0)))))
+       (t output)))))
 
 (defun obsidian-cli--vault () "Return the vault path from the CLI." (file-name-as-directory (obsidian-cli--call "vault" "info=path")))
 
@@ -103,9 +108,41 @@ user to the new file"
 		 (goto-char (point-min))
 		 (and (re-search-forward "^# \\(.+\\)$" nil t) (match-string 1))))
 	      ((not (string= (file-name-base path) new))))
-    (obsidian-cli--call "rename" (format "file=%s" (file-name-nondirectory path)) (format "name=%s" new))
-    (set-visited-file-name (expand-file-name (concat new ".md") vault) t t)
-    (set-buffer-modified-p nil)))
+    ;; Let the app do the rename, since it updates links to the file too.
+    ;; The CLI keeps the file in its folder, so only trust its `Renamed:
+    ;; from -> to' output for where the file went -- never assume the root.
+    ;; The CLI exits 0 even on failure (see `obsidian-cli--call'), so verify
+    ;; the rename really happened before re-pointing the buffer, otherwise
+    ;; the next save writes a duplicate under the new name.
+    (let ((dest
+           (condition-case-unless-debug err
+               (let ((out (obsidian-cli--call "rename"
+                                              (format "file=%s" (file-name-nondirectory path))
+                                              (format "name=%s" new))))
+                 (when (file-exists-p path)
+                   (user-error "Obsidian left %S in place (duplicate note name?)"
+                               (file-name-nondirectory path)))
+                 (if (string-match " -> \\(.+\\)\\'" out)
+                     (expand-file-name (match-string 1 out) vault)
+                   (expand-file-name (concat new ".md") (file-name-directory path))))
+             ;; A file Emacs just wrote may not be indexed by the app yet,
+             ;; and the CLI reports "not found" for it.  Nothing can link to
+             ;; a note that fresh, so a plain disk rename loses nothing.
+             (user-error
+              (if (and (string-match-p "not found" (error-message-string err))
+                       (file-exists-p path))
+                  (let ((disk-dest (expand-file-name (concat new ".md")
+                                                     (file-name-directory path))))
+                    (rename-file path disk-dest t)
+                    (message "obsidian-cli: renamed %s (not indexed by Obsidian yet)"
+                             (file-name-nondirectory path))
+                    disk-dest)
+                (signal (car err) (cdr err)))))))
+      (unless (file-exists-p dest)
+        (user-error "Obsidian renamed %s, but %S is missing"
+                    (file-name-nondirectory path) dest))
+      (set-visited-file-name dest t t)
+      (set-buffer-modified-p nil))))
 
 ;;;###autoload
 (defun obsidian-cli-zip-vault ()
